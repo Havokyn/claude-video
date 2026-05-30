@@ -7,11 +7,26 @@ transcribe.py can parse them without needing Whisper.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
+
+
+def _cookies_file_for(url: str) -> Path | None:
+    env = os.environ.get("WATCH_COOKIES_FILE")
+    if env and Path(env).exists():
+        return Path(env)
+    host = (urlparse(url).hostname or "").lower()
+    base = Path.home() / ".config" / "watch"
+    if "youtube" in host or "youtu.be" in host:
+        p = base / "youtube-cookies.txt"
+        if p.exists():
+            return p
+    generic = base / "cookies.txt"
+    return generic if generic.exists() else None
 
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".wmv"}
@@ -64,9 +79,17 @@ def download_url(url: str, out_dir: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     output_template = str(out_dir / "video.%(ext)s")
 
+    node_path = shutil.which("node") or shutil.which("deno")
     cmd = [
         "yt-dlp",
         "-N", "8",
+    ]
+    if node_path:
+        runtime = "deno" if node_path.endswith("deno") else "node"
+        cmd.extend(["--js-runtimes", f"{runtime}:{node_path}"])
+    # Required for YouTube n-sig challenge solving (auto-downloads solver from GitHub)
+    cmd.extend(["--remote-components", "ejs:github"])
+    cmd.extend([
         "-f", "bv*[height<=720]+ba/b[height<=720]/bv+ba/b",
         "--merge-output-format", "mp4",
         "--write-info-json",
@@ -78,8 +101,14 @@ def download_url(url: str, out_dir: Path) -> dict:
         "--no-playlist",
         "--ignore-errors",
         "-o", output_template,
-        url,
-    ]
+    ])
+
+    cookies = _cookies_file_for(url)
+    if cookies is not None:
+        cmd.extend(["--cookies", str(cookies)])
+        print(f"[watch] using cookies file: {cookies}", file=sys.stderr)
+
+    cmd.append(url)
 
     # yt-dlp may exit non-zero if a subtitle variant fails (e.g. 429) even when
     # the video itself downloaded fine. Treat "video file present" as success.
